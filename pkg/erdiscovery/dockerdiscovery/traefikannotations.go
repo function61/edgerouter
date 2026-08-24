@@ -134,7 +134,7 @@ func traefikAnnotationsToApp(service Service) (*erconfig.Application, error) {
 			// is not a security issue if empty (nobody gets through then)
 			users := strings.Split(service.Labels["edgerouter.auth_sso.users"], ",")
 
-			return erconfig.AuthSsoBackend("", users, audience, backend), nil
+			return erconfig.AuthSsoBackend("", users, audience, service.Labels["edgerouter.auth_sso.subroot"], backend), nil
 		default:
 			return erconfig.Backend{}, fmt.Errorf("unsupported auth mode: %s", service.Labels["edgerouter.auth"])
 		}

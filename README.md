@@ -7,6 +7,8 @@
 Easy clustering-native, multi-tenancy aware loadbalancer for Docker services and AWS Lambda
 functions.
 
+[Remaining security findings](docs/remaining-security-findings.md)
+
 ![Architecture drawing](docs/architecture.png)
 
 

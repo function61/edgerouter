@@ -10,6 +10,13 @@ point describing its sub-tree with an immutable manifest identifier.
 When any file changes, the manifest changes. The manifest has immutable identifiers for each file
 version, so even when the manifest changes we can transfer only the changed files.
 
+## Access control
+
+Turbocharger-accelerated prefixes are for public static content only. Never advertise or mount a
+prefix containing files that require authentication, authorization, or any other access control.
+Turbocharger serves matching requests directly from the manifest without contacting the origin, so
+origin access checks are not run. Keep protected content on a separate, non-accelerated prefix.
+
 
 ## Design principles
 

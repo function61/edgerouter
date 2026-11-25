@@ -94,7 +94,7 @@ func (t *turbochargerMiddleware) checkForTurbochargerAdvertisement(tcHeader stri
 	// only (process lifetime-)early races should lead to situations where this function finds multiple
 	// advertisements. normally after the first discovery we're not hitting any URLs from origin that
 	// contain the advertisement (except from the ping feature)
-	if existing, found := t.discovered.Load().(*discoveredSubtree); found {
+	if existing, _ := t.discovered.Load().(*discoveredSubtree); existing != nil {
 		if existing.subtreeVersion.Equal(*subtree) {
 			t.logger.Debug("pre-attach race detected (not dangerous)")
 		} else { // shouldn't happen
@@ -235,16 +235,18 @@ func (t *turbochargeSubtree) HeaderValue() string {
 }
 
 func parseTCHeader(serialized string) (*turbochargeSubtree, error) {
-	parts := strings.Split(serialized, " ")
+	parts := strings.Fields(serialized)
+	if len(parts) != 2 || !strings.HasPrefix(parts[0], "/") {
+		return nil, errors.New("expected a path prefix and manifest ID in turbocharger header")
+	}
 
-	prefix := parts[0]
 	manifestID, err := ObjectIDFromString(parts[1])
 	if err != nil {
 		return nil, err
 	}
 
 	return &turbochargeSubtree{
-		Prefix:     prefix,
+		Prefix:     parts[0],
 		ManifestID: *manifestID,
 	}, nil
 }

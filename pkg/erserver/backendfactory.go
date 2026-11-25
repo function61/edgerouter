@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -75,17 +76,25 @@ func makeBackendInternal(
 	case erconfig.BackendKindEdgerouterAdmin:
 		return edgerouteradminbackend.New(currentConfig)
 	case erconfig.BackendKindAuthV0:
+		opts := backendConf.AuthV0Opts
+		if opts == nil {
+			return nil, errors.New("auth_v0: missing auth_v0_opts")
+		}
+		if opts.AuthorizedBackend == nil {
+			return nil, errors.New("auth_v0: missing authorized_backend")
+		}
+
 		authorizedBackend, err := makeBackendInternal(
 			ctx,
 			appID,
-			*backendConf.AuthV0Opts.AuthorizedBackend,
+			*opts.AuthorizedBackend,
 			currentConfig,
 			parentLogger)
 		if err != nil {
 			return nil, fmt.Errorf("authorizedBackend: %w", err)
 		}
 
-		return authv0backend.New(*backendConf.AuthV0Opts, authorizedBackend), nil
+		return authv0backend.New(*opts, authorizedBackend)
 	case erconfig.BackendKindAuthSso:
 		authorizedBackend, err := makeBackendInternal(
 			ctx,

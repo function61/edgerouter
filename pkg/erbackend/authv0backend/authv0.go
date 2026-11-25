@@ -14,11 +14,15 @@ const (
 	authorizationHeaderKey = "Authorization"
 )
 
-func New(opts erconfig.BackendOptsAuthV0, authorizedBackend http.Handler) http.Handler {
+func New(opts erconfig.BackendOptsAuthV0, authorizedBackend http.Handler) (http.Handler, error) {
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+
 	return &backend{
 		expectedBearerToken: opts.BearerToken,
 		authorizedBackend:   authorizedBackend,
-	}
+	}, nil
 }
 
 type backend struct {
@@ -42,33 +46,19 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func authorize(r *http.Request, expectedBearerToken string) bool {
-	authorizationHeader := r.Header.Get(authorizationHeaderKey)
-	if authorizationHeader == "" {
+	if expectedBearerToken == "" {
 		return false
 	}
 
-	// grab:
-	// - bearer token OR
-	// - token as pass from basic auth
-	givenToken := func() string {
-		if strings.HasPrefix(authorizationHeader, "Bearer ") {
-			return authorizationHeader[len("Bearer "):]
-		}
-
-		// try basic auth
+	givenToken, isBearer := strings.CutPrefix(r.Header.Get(authorizationHeaderKey), "Bearer ")
+	if !isBearer {
+		// Basic auth uses the token as the password, with an empty username or "x".
 		username, password, ok := r.BasicAuth()
-		if !ok {
-			return ""
+		if !ok || (username != "" && username != "x") {
+			return false
 		}
-
-		// basic auth is used as a hack to provide bearer token. expecting empty username,
-		// or in case username is mandatory it should be "x"
-		if username != "" && username != "x" {
-			return ""
-		}
-
-		return password
-	}()
+		givenToken = password
+	}
 
 	return subtle.ConstantTimeCompare([]byte(givenToken), []byte(expectedBearerToken)) == 1
 }

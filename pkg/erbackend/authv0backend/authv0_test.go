@@ -11,17 +11,19 @@ import (
 
 // integration test because this is super important we get it right
 func TestIntegration(t *testing.T) {
+	config := erconfig.AuthV0Backend("correctToken", erconfig.RedirectBackend("/next"))
+	authMiddleware, err := New(*config.AuthV0Opts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(authorizationHeaderKey) != "" {
+			panic("got authorization header in origin")
+		}
+
+		_, _ = w.Write([]byte("welcome to admin section"))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	roundTrip := func(authHeader string) string {
-		authMiddleware := New(erconfig.BackendOptsAuthV0{
-			BearerToken: "correctToken",
-		}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get(authorizationHeaderKey) != "" {
-				panic("got authorization header in origin")
-			}
-
-			_, _ = w.Write([]byte("welcome to admin section"))
-		}))
-
 		response := httptest.NewRecorder()
 
 		authMiddleware.ServeHTTP(response, makeReq(authHeader))

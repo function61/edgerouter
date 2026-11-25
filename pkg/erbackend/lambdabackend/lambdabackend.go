@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/function61/edgerouter/pkg/erconfig"
 	"github.com/function61/edgerouter/pkg/turbocharger"
+)
+
+const (
+	maxRequestBodyBytes   = 1_000_000
+	requestBodyTimeout    = 30 * time.Second
+	maxInvokePayloadBytes = 6 * 1024 * 1024 // AWS's synchronous Invoke request limit.
 )
 
 type lambdaBackend struct {
@@ -49,25 +56,29 @@ func New(ctx context.Context, opts erconfig.BackendOptsAwsLambda, logger *slog.L
 }
 
 func (b *lambdaBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if b.isPayloadV2 {
-		// https://pkg.go.dev/github.com/aws/aws-lambda-go/events#APIGatewayV2HTTPRequest
-		b.serveHTTPModel(w, r)
-	} else {
-		// https://pkg.go.dev/github.com/aws/aws-lambda-go/events#APIGatewayProxyRequest
-		// https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-lambda-proxy-integrations.html#api-gateway-simple-proxy-for-lambda-input-format
-		b.serveRESTModel(w, r)
-	}
-}
-
-func (b *lambdaBackend) serveHTTPModel(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
-
-	bodyBase64, err := encodeToBase64Std(r.Body)
+	bodyBase64, err := readRequestBody(w, r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "request body exceeds 1 MB", http.StatusRequestEntityTooLarge)
+		} else if readErr, ok := errors.AsType[net.Error](err); ok && readErr.Timeout() {
+			http.Error(w, "request body read timed out", http.StatusRequestTimeout)
+		} else {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
 		return
 	}
 
+	if b.isPayloadV2 {
+		// https://pkg.go.dev/github.com/aws/aws-lambda-go/events#APIGatewayV2HTTPRequest
+		b.serveHTTPModel(w, r, bodyBase64)
+	} else {
+		// https://pkg.go.dev/github.com/aws/aws-lambda-go/events#APIGatewayProxyRequest
+		// https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-lambda-proxy-integrations.html#api-gateway-simple-proxy-for-lambda-input-format
+		b.serveRESTModel(w, r, bodyBase64)
+	}
+}
+
+func (b *lambdaBackend) serveHTTPModel(w http.ResponseWriter, r *http.Request, bodyBase64 string) {
 	headers, err := copyHeaders(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -110,6 +121,10 @@ func (b *lambdaBackend) serveHTTPModel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if len(proxyRequestJSON) > maxInvokePayloadBytes {
+		http.Error(w, "request exceeds Lambda invocation payload limit", http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	lambdaResponse, err := b.lambda.Invoke(r.Context(), &lambda.InvokeInput{
 		FunctionName: aws.String(b.functionName),
@@ -132,15 +147,7 @@ func (b *lambdaBackend) serveHTTPModel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (b *lambdaBackend) serveRESTModel(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
-
-	requestBodyBase64, err := encodeToBase64Std(r.Body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
+func (b *lambdaBackend) serveRESTModel(w http.ResponseWriter, r *http.Request, bodyBase64 string) {
 	headers, err := copyHeaders(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -158,14 +165,18 @@ func (b *lambdaBackend) serveRESTModel(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	if len(requestBodyBase64) > 0 {
-		proxyRequest.Body = requestBodyBase64
+	if len(bodyBase64) > 0 {
+		proxyRequest.Body = bodyBase64
 		proxyRequest.IsBase64Encoded = true
 	}
 
 	proxyRequestJSON, err := json.Marshal(&proxyRequest)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(proxyRequestJSON) > maxInvokePayloadBytes {
+		http.Error(w, "request exceeds Lambda invocation payload limit", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -253,11 +264,22 @@ func copyHeaders(r *http.Request) (map[string]string, error) {
 	return headers, nil
 }
 
-func encodeToBase64Std(content io.Reader) (string, error) {
+func readRequestBody(w http.ResponseWriter, r *http.Request) (string, error) {
+	controller := http.NewResponseController(w)
+	if err := controller.SetReadDeadline(time.Now().Add(requestBodyTimeout)); err == nil {
+		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
+	}
+
+	// Invoke requires a complete JSON []byte and hashes it before sending. Encoding
+	// straight into that buffer could save a copy, but cannot stream to Lambda and
+	// would require custom event serialization. Bound the input before encoding it.
+	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	defer body.Close()
+
 	bodyBuffered := &bytes.Buffer{}
 	// needs to be the padded encoding (NOT raw)
 	encodeBase64 := base64.NewEncoder(base64.StdEncoding, bodyBuffered)
-	if _, err := io.Copy(encodeBase64, content); err != nil {
+	if _, err := io.Copy(encodeBase64, body); err != nil {
 		return "", err
 	}
 	if err := encodeBase64.Close(); err != nil {

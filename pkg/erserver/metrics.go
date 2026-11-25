@@ -1,6 +1,8 @@
 package erserver
 
 import (
+	"net/http"
+
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -20,6 +22,16 @@ func incAppCodeMethodCounter(
 	code string,
 	method string,
 ) {
+	// Clients can send extension methods. Keep them from creating unbounded series.
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+	case "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", // WebDAV
+		"REPORT", "MKCALENDAR": // CalDAV
+	default:
+		method = "_OTHER"
+	}
+
 	counter.WithLabelValues(app, code, method).Inc()
 	counter.WithLabelValues(allAppKey, code, method).Inc()
 }

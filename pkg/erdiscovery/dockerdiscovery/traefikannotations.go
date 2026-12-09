@@ -73,6 +73,9 @@ func traefikAnnotationsToApp(service Service) (*erconfig.Application, error) {
 		if parsed.PathPrefix != "" {
 			opts = append(opts, erconfig.PathPrefix(parsed.PathPrefix))
 		}
+		if service.Labels["traefik.frontend.tls.autoUpgradeFromHTTP"] == "false" { // pseudo-config-key (does not actually exist in Traefik)
+			opts = append(opts, erconfig.AllowInsecureHTTP)
+		}
 
 		switch {
 		case parsed.Host != "":
